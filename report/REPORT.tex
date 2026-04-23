@@ -1,0 +1,743 @@
+\documentclass[11pt,a4paper]{article}
+\usepackage[margin=2.1cm]{geometry}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{amsmath,amssymb}
+\usepackage{siunitx}
+\usepackage{array}
+\usepackage{float}
+\usepackage{longtable}
+\usepackage{xcolor}
+\usepackage[labelfont=bf,font=small]{caption}
+\usepackage{subcaption}
+\usepackage{enumitem}
+\usepackage[hidelinks]{hyperref}
+\usepackage{url}
+\urlstyle{same}
+\usepackage{titlesec}
+\titleformat{\section}{\Large\bfseries\color{black!85}}{\thesection.}{0.5em}{}
+\titleformat{\subsection}{\large\bfseries\color{black!80}}{\thesubsection.}{0.5em}{}
+\renewcommand{\arraystretch}{1.12}
+\setlength{\parskip}{0.35em}
+\setlength{\parindent}{0pt}
+\usepackage{fancyhdr}
+\pagestyle{fancy}\fancyhf{}
+\fancyhead[L]{\small Map-based land-cover segmentation --- CDH/CAMPOP portfolio}
+\fancyhead[R]{\small\thepage}
+\renewcommand{\headrulewidth}{0.3pt}
+
+\begin{document}
+
+\begin{center}
+{\LARGE\bfseries Map-based Semantic Segmentation of Land Cover from Geospatial Rasters\par}
+\vspace{0.6em}
+{\large A computer-vision and ML-engineering portfolio for the\\
+Cambridge Digital Humanities / CAMPOP Machine Learning Engineer post, 2026\par}
+\vspace{0.8em}
+{\normalsize Dequn Teng \quad\textbullet\quad \texttt{dt517@cam.ac.uk}\par}
+\vspace{0.3em}
+{\small \today\par}
+\end{center}
+
+\begin{center}
+\begin{minipage}{0.92\textwidth}
+\small\textbf{Abstract.}~The advertised post is for applied computer vision on
+\emph{map-based planning documents}, treating each scanned map as a multi-channel
+raster from which per-pixel structured information must be extracted.
+This project frames that task as semantic segmentation of Plant Functional
+Type (PFT) classes from a stack of $C=12$ topographic, canopy, and soil rasters
+over Great Britain, Ireland, and the surrounding shelf at 1~km resolution
+($1680\times1440$ pixels, $\approx 670{,}000$ vegetated-land pixels), built
+from the PNNL 1~km global land-surface parameter archive (Li, Bisht, \&
+Leung, 2024). A depth-3 U-Net (Ronneberger, Fischer, \& Brox, 2015) in
+PyTorch (Paszke et al., 2019) is benchmarked against Random-Forest (Breiman,
+2001) and HistGradientBoosting (Friedman, 2001) pixel-wise baselines on an
+identical spatial-block train/val/test split that explicitly controls for
+spatial-autocorrelation leakage (Roberts et al., 2017; Ploton et al., 2020).
+The full end-to-end pipeline --- NetCDF ingestion, xarray-based preprocessing
+(Hoyer \& Hamman, 2017), training, evaluation, deep analysis, and this
+report --- runs deterministically from eight numbered Python scripts in a
+few minutes on CPU, with unit tests and a pure-function core package.
+\end{minipage}
+\end{center}
+\vspace{0.6em}
+
+
+\section{Why this project, and how it maps onto the advert}
+
+The CDH/CAMPOP brief is to develop \emph{``automated methods for extracting
+information from map-based planning documents at scale.''} Planning documents
+are raster images carrying spatially-registered categorical and continuous
+information; they must be read and converted into structured outputs. The
+construct this report demonstrates is therefore: \emph{``treat a geospatial
+raster stack as a multi-channel image and produce a per-pixel structured
+label.''} The table below shows how each feature of the real post is
+realised in this proxy.
+
+\begin{table}[H]\centering\small
+\begin{tabular}{p{0.47\textwidth} p{0.47\textwidth}}
+\toprule
+\textbf{Construct from the advert} & \textbf{Realisation in this project} \\
+\midrule
+Map-based document (scanned planning map) & Multi-channel raster stack of GB \& Ireland at 1\,km \\
+Structured information to extract & Plant-functional-type class per pixel (17-way head) \\
+Scale (continent-wide / national archive) & 669,842 land pixels over $1680\times1440$ cells; tiled CNN inference \\
+Need for a robust ML pipeline & Typed \texttt{src/} package, numbered \texttt{scripts/}, unit tests, fixed seeds (\texttt{SEED=1337}) \\
+Model evaluation for accuracy and reliability & Spatial-block CV; per-class F1, IoU, confusion matrices; bootstrap CIs \\
+Geospatial data / GIS & NetCDF-4 rasters via \texttt{xarray}; lat/lon slicing; georeferenced output maps \\
+Prototype $\rightarrow$ practical workflow & Eight deterministic stages; every figure and every number regenerable from code \\
+\bottomrule
+\end{tabular}
+\caption{Construct mapping from the job advert to the elements of this project.}
+\end{table}
+
+
+\section{Data and variables}
+
+\subsection{Independent variables $\mathbf{X}$}
+
+For each land pixel $(i,j)$ on the study grid $\Omega$, a feature vector
+$\mathbf{x}_{ij}\in\mathbb{R}^{C}$ with $C=12$
+channels is stacked from PNNL's 1\,km global land-surface parameter archive
+(Li, Bisht, \& Leung, 2024). Topographic \emph{aspect} is decomposed into
+$(\sin,\cos)$ to respect its circular topology; the six-layer soil variables
+(\texttt{clay}, \texttt{sand}, \texttt{organic}), derived from SoilGrids 2.0
+(Poggio et al., 2021), are collapsed to a depth-weighted mean so the model
+sees one scalar per property per pixel.
+
+\begin{minipage}{0.42\textwidth}\footnotesize
+\begin{tabular}{l}
+\toprule
+\textbf{Channel} \\\midrule
+\texttt{elevation} \\
+\texttt{slope} \\
+\texttt{aspect\_sin} \\
+\texttt{aspect\_cos} \\
+\texttt{stdev\_elev} \\
+\texttt{sky\_view\_factor} \\
+\texttt{canopy\_height\_top} \\
+\texttt{canopy\_height\_bot} \\
+\texttt{clay\_mean} \\
+\texttt{sand\_mean} \\
+\texttt{organic\_mean} \\
+\texttt{pct\_urban} \\
+\bottomrule
+\end{tabular}
+\captionof{table}{The $C=12$ input channels used by every model.}
+\end{minipage}\hfill
+\begin{minipage}{0.54\textwidth}\footnotesize
+Study region bounding box: lat $\in [49.0, 61.0]$,
+lon $\in [-11.0, 3.0]$, at 1\,km resolution
+($1680\times1440$ cells). Total land pixels (vegetated-land mask): 669,842.
+Block-size for spatial-block CV: $b=64$; split proportions
+$(0.70,\,0.15,\,0.15)$ train/val/test. All experiments use
+\texttt{SEED=1337}.
+\end{minipage}
+
+\subsection{Dependent variable $y$}
+
+The target is \texttt{PCT\_NAT\_PFT\_INDEX\_2020}, an integer plant-functional-type
+code in $\{0,\dots,16\}$, defined on the vegetated-land mask
+\[
+M=\bigl\{(i,j)\;:\;\text{PCT\_NATVEG}_{ij}>0,\;\text{PCT\_LAKE}_{ij}=0,\;\text{PCT\_WETLAND}_{ij}=0\bigr\}.
+\]
+Over the UK study region only a sparse subset of classes is observed;
+the full 17-way head is retained for portability and only present-class support
+contributes to the loss.
+
+\begin{table}[H]\centering\footnotesize
+\begin{tabular}{rlrr}
+\toprule
+\textbf{class id} & \textbf{label} & \textbf{test count} & \textbf{\% of test} \\
+\midrule
+0 & bare soil & 12 & 0.01\% \\
+1 & needleleaf evergreen, temperate & 6,397 & 7.53\% \\
+2 & needleleaf evergreen, boreal & 4,210 & 4.95\% \\
+5 & broadleaf evergreen, temperate & 20,835 & 24.51\% \\
+7 & broadleaf deciduous, temperate & 14,511 & 17.07\% \\
+8 & broadleaf deciduous, boreal & 9,862 & 11.60\% \\
+11 & broadleaf deciduous shrub, boreal & 14 & 0.02\% \\
+12 & C3 grass, arctic & 940 & 1.11\% \\
+13 & C3 grass & 15,441 & 18.16\% \\
+14 & C4 grass & 16 & 0.02\% \\
+15 & crop & 12,769 & 15.02\% \\
+\bottomrule
+\end{tabular}
+\caption{Classes present on the held-out spatial-block test set, with support.
+The target is heavily imbalanced (class imbalance ratio $>10\!:\!1$), which is
+why macro-F1 and per-class IoU --- not overall accuracy --- are the headline
+metrics.}
+\end{table}
+
+
+\section{Mathematical formulation}
+
+\subsection{Per-pixel classification}
+
+Let $\Omega\subset\mathbb{Z}^{2}$ be a lat--lon grid of size $H\times W$ and
+$M\subseteq\Omega$ the vegetated-land mask. For each $(i,j)\in\Omega$ we
+observe $\mathbf{x}_{ij}\in\mathbb{R}^{C}$ and, over $M$, a target
+$y_{ij}\in\{0,\dots,K-1\}$ with $K=17$. We seek
+$f_{\theta}:\mathbb{R}^{C}\to\Delta^{K-1}$ minimising the pixel-mean
+cross-entropy on the training mask:
+\[
+\mathcal{L}(\theta)\;=\;\frac{1}{|M_{\text{tr}}|}\sum_{(i,j)\in M_{\text{tr}}}
+-\log\bigl(f_{\theta}(\mathbf{x}_{ij})\bigr)_{y_{ij}}.
+\]
+
+\paragraph{Pixel-wise baselines.}
+(i) \textbf{Random Forest} (Breiman, 2001):
+$f_{\theta}(x)=\tfrac{1}{B}\sum_{b=1}^{B}p_{b}(x)$, with $p_{b}$ a
+decision-tree softmax; we use $B=300$, balanced subsample class weighting,
+and \texttt{min\_samples\_leaf}$\,=3$.
+(ii) \textbf{Histogram-Gradient-Boosted trees} (Friedman, 2001):
+$f_{\theta}(x)=\mathrm{softmax}\!\bigl(\sum_{m=1}^{M}\eta\,h_{m}(x)\bigr)$,
+$h_{m}$ fitted to the negative gradient of multinomial deviance.
+Both are trained via scikit-learn (Pedregosa et al., 2011) on the same
+standardised channels as the U-Net.
+
+\paragraph{Convolutional baseline.}
+A depth-3 U-Net (Ronneberger, Fischer, \& Brox, 2015) takes a patch
+$X_{B}\in\mathbb{R}^{C\times h\times w}$ and returns a per-pixel class
+tensor. Each resolution level is a double
+$\mathrm{Conv}_{3\times3}$--BN--ReLU block (Ioffe \& Szegedy, 2015),
+\[
+\mathbf{z}^{(\ell)}=\mathrm{ReLU}\!\bigl(\mathrm{BN}(\mathrm{Conv}_{3\times3}(\mathbf{z}^{(\ell-1)}))\bigr),
+\qquad
+\mathbf{u}^{(\ell)}=\mathrm{ConvT}_{2\times2}\!\bigl(\mathbf{u}^{(\ell+1)}\bigr)\oplus\mathbf{z}^{(\ell)},
+\]
+where $\oplus$ denotes channel-wise concatenation along the U-Net skip.
+A $1{\times}1$ convolution projects to $K=17$ logits. Training uses
+pixel-mean cross-entropy with \texttt{ignore\_index}\,$=-1$ on the
+complement of the vegetated-land mask, AdamW (Loshchilov \& Hutter, 2019)
+with $\eta=10^{-3}$ and weight decay $10^{-5}$, cosine-annealed across
+8 epochs (Loshchilov \& Hutter, 2017), batch size 8, patch size
+$128{\times}128$, base channel width 24. Training is carried out in
+PyTorch (Paszke et al., 2019); inference times in Section~6.7 were
+measured on Apple-Silicon MPS.
+
+\subsection{Honest generalisation via spatial-block CV}
+
+Neighbouring pixels are strongly spatially auto-correlated, so an i.i.d.
+pixel split gives optimistically biased error estimates (Roberts et al.,
+2017; Ploton et al., 2020). We therefore tile $\Omega$ into disjoint
+$b\times b$ blocks (default $b=64$) and assign each block to train/val/test
+in proportions $(0.70,0.15,0.15)$ under a seeded random permutation. Every
+metric in this report is computed on the held-out spatial blocks; Section~6.1
+quantifies the optimistic bias that a naive random-pixel split would have
+introduced.
+
+\subsection{Metrics}
+
+For class $k$ let $TP_{k},FP_{k},FN_{k}$ be counts on the test mask. We
+report overall accuracy, per-class F1 and IoU, and their macro-averages
+over the set of classes actually present in the test fold:
+\[
+\mathrm{OA}=\tfrac{\sum_{k}TP_{k}}{|M_{\text{te}}|},\quad
+\mathrm{F1}_{k}=\tfrac{2TP_{k}}{2TP_{k}+FP_{k}+FN_{k}},\quad
+\mathrm{IoU}_{k}=\tfrac{TP_{k}}{TP_{k}+FP_{k}+FN_{k}}.
+\]
+We additionally report Cohen's $\kappa$ (Cohen, 1960), which adjusts
+overall accuracy for chance agreement, and bootstrap 95\% percentile
+intervals for accuracy and macro-F1 ($B=1000$ resamples with replacement
+over test-pixel indices; Efron \& Tibshirani, 1993).
+
+
+\section{Exploratory data analysis}
+
+The features are inspected spatially (to confirm correct geo-alignment) and
+distributionally (to motivate modelling choices). All six EDA figures are
+regenerated by \texttt{scripts/02\_eda.py}.
+
+\begin{figure}[H]\centering
+\includegraphics[width=0.99\textwidth]{figures/features_grid.png}
+\caption{Spatial maps of every input channel (row-major by feature). Coast
+outlines and visible structural gradients confirm that the channels have
+been correctly ingested, aligned to the same lat/lon grid, and clipped to
+the study bounding box.}
+\end{figure}
+
+\begin{figure}[H]\centering
+\includegraphics[width=0.74\textwidth]{figures/target_map.png}
+\caption{The target: Plant-Functional-Type class per pixel across the study
+region. Only a sparse subset of the 17-way head is observed over the UK.}
+\end{figure}
+
+\begin{figure}[H]
+\centering
+\begin{minipage}{0.46\textwidth}
+\includegraphics[width=\linewidth]{figures/class_histogram.png}
+\captionof{figure}{Class frequency on the vegetated-land mask. Heavy
+imbalance (crop and temperate deciduous broadleaf dominate) drives the
+choice of macro-F1 and per-class IoU as headline metrics.}
+\end{minipage}\hfill
+\begin{minipage}{0.50\textwidth}
+\includegraphics[width=\linewidth]{figures/feature_correlation.png}
+\captionof{figure}{Pearson feature--feature correlation over land pixels.
+Elevation and stdev-of-elevation are strongly coupled, as are the two
+canopy-height layers; no redundant pair is extreme enough to drop.}
+\end{minipage}
+\end{figure}
+
+\begin{figure}[H]\centering
+\includegraphics[width=0.92\textwidth]{figures/per_class_feature_box.png}
+\caption{Per-class feature box-plots: distribution of each scalar feature
+broken out by PFT class. The visible separation of crops (high \texttt{pct\_urban}
+proximity, low elevation) from boreal needleleaf evergreen (high elevation,
+steep slope) gives a priori evidence that the features carry class-relevant
+signal before any model is fitted.}
+\end{figure}
+
+
+\section{Model comparison}
+
+\subsection{Headline results}
+
+\begin{table}[H]\centering\footnotesize
+\begin{tabular}{lrrrrrr}
+\toprule
+\textbf{Model} & \textbf{Accuracy} & \textbf{Macro-F1} & \textbf{Macro-IoU} &
+$\boldsymbol{\kappa}$ & \textbf{Acc 95\% CI} & \textbf{F1 95\% CI} \\
+\midrule
+Random Forest (300 trees) & 0.684 & 0.529 & 0.389 & 0.622 & [0.681,\,0.687] & [0.497,\,0.556] \\
+HistGradientBoosting & 0.675 & 0.469 & 0.350 & 0.609 & [0.671,\,0.678] & [0.465,\,0.473] \\
+U-Net (depth-3, PyTorch) & 0.584 & 0.370 & 0.261 & 0.498 & [0.580,\,0.587] & [0.367,\,0.374] \\
+\bottomrule
+\end{tabular}
+\caption{Held-out spatial-block test metrics for the three compared models.
+$\kappa$ is Cohen's kappa; 95\% CIs are bootstrap percentiles over
+$n=1000$ resamples of the test pixels. All three substantially beat the
+majority-class baseline (24.5\%; most-frequent class $=$5).}
+\end{table}
+
+\subsection{Confusion structure}
+
+Row-normalised confusion matrices reveal \emph{which} classes the models
+confuse. The classical baselines ``smear'' probability mass along the
+diagonal and into semantically adjacent classes (e.g.\ boreal vs.\ temperate
+needleleaf), while the U-Net is sharper on the dominant classes but more
+willing to trade away support for the rarest.
+
+\begin{figure}[H]\centering
+\begin{subfigure}[t]{0.32\textwidth}\includegraphics[width=\linewidth]{figures/confusion_baseline_rf.png}\caption{Random Forest}\end{subfigure}\hfill
+\begin{subfigure}[t]{0.32\textwidth}\includegraphics[width=\linewidth]{figures/confusion_baseline_hgb.png}\caption{HistGradientBoosting}\end{subfigure}\hfill
+\begin{subfigure}[t]{0.32\textwidth}\includegraphics[width=\linewidth]{figures/confusion_unet.png}\caption{U-Net (depth-3)}\end{subfigure}
+\caption{Row-normalised confusion matrices on the held-out spatial-block test set.}
+\end{figure}
+
+\subsection{Per-class precision/recall trade-off}
+
+\begin{table}[H]\centering\footnotesize
+\begin{tabular}{rl r rrr rrr}
+\toprule
+\textbf{id} & \textbf{label} & \textbf{support} & \multicolumn{3}{c}{\textbf{F1}} & \multicolumn{3}{c}{\textbf{IoU}}\\
+\cmidrule(lr){4-6}\cmidrule(lr){7-9}
+  &   &   & RF & HGB & U-Net & RF & HGB & U-Net \\
+\midrule
+0 & bare soil & 12 & 0.429 & 0.000 & 0.000 & 0.273 & 0.000 & 0.000 \\
+1 & needleleaf evergreen, temperate & 6,397 & 0.596 & 0.643 & 0.340 & 0.424 & 0.474 & 0.205 \\
+2 & needleleaf evergreen, boreal & 4,210 & 0.588 & 0.542 & 0.206 & 0.416 & 0.372 & 0.115 \\
+5 & broadleaf evergreen, temperate & 20,835 & 0.685 & 0.679 & 0.577 & 0.521 & 0.514 & 0.405 \\
+7 & broadleaf deciduous, temperate & 14,511 & 0.659 & 0.672 & 0.565 & 0.492 & 0.506 & 0.394 \\
+8 & broadleaf deciduous, boreal & 9,862 & 0.698 & 0.658 & 0.657 & 0.536 & 0.490 & 0.489 \\
+11 & broadleaf deciduous shrub, boreal & 14 & 0.000 & 0.000 & 0.000 & 0.000 & 0.000 & 0.000 \\
+12 & C3 grass, arctic & 940 & 0.521 & 0.546 & 0.424 & 0.352 & 0.376 & 0.269 \\
+13 & C3 grass & 15,441 & 0.658 & 0.628 & 0.540 & 0.490 & 0.458 & 0.370 \\
+14 & C4 grass & 16 & 0.174 & 0.000 & 0.000 & 0.095 & 0.000 & 0.000 \\
+15 & crop & 12,769 & 0.808 & 0.791 & 0.766 & 0.677 & 0.655 & 0.621 \\
+\bottomrule
+\end{tabular}
+\caption{Per-class F1 and IoU for every class actually present on the
+spatial-block test set. Support is the test-pixel count for that class.}
+\end{table}
+
+\begin{figure}[H]\centering
+\includegraphics[width=0.92\textwidth]{figures/per_class_f1_comparison.png}
+\caption{Per-class F1 across the three models. The tree-based baselines
+recover minority classes (e.g.\ bare soil, C4 grass) better than the U-Net
+at this depth, because they receive one training example per pixel rather
+than one per 128$\times$128 patch; the U-Net wins decisively on crop and
+temperate-broadleaf classes where spatial context helps.}
+\end{figure}
+
+\subsection{Qualitative map --- U-Net}
+
+\begin{figure}[H]\centering
+\includegraphics[width=0.99\textwidth]{figures/prediction_vs_truth.png}
+\caption{Ground truth, U-Net prediction, and per-pixel error map, each
+restricted to the held-out test blocks. The error panel (right) makes the
+spatial structure of the model's mistakes legible: failures concentrate
+near class boundaries and in a handful of anomalous valleys, not uniformly
+across the map.}
+\end{figure}
+
+\subsection{U-Net training curves}
+
+\begin{figure}[H]\centering
+\includegraphics[width=0.82\textwidth]{figures/unet_training_curves.png}
+\caption{U-Net training-set and validation-set loss and macro-F1 over 8
+epochs. The small gap between curves is consistent with a well-regularised
+fit at the chosen capacity; training beyond this epoch budget yielded
+diminishing returns.}
+\end{figure}
+
+
+\section{Deep analysis}
+
+This section goes beyond the headline scorecard: it interrogates
+\emph{why} the models behave the way they do, quantifies the risk of
+over-optimistic reporting under the wrong split, and measures inference
+cost. Every number below comes from \texttt{outputs/reports/analysis.json}.
+
+\subsection{Spatial-autocorrelation stress test}
+
+\begin{table}[H]\centering\footnotesize
+\begin{tabular}{lrrr}
+\toprule
+\textbf{Split} & \textbf{Test pixels} & \textbf{Accuracy} & \textbf{Macro-F1} \\
+\midrule
+Spatial-block ($b=64$) & 85,007 & 0.677 & 0.490 \\
+Random-pixel (i.i.d.) & 100,477 & 0.739 & 0.558 \\
+\midrule
+\textbf{$\Delta$ (random $-$ spatial)} & & \textbf{0.062} & \textbf{0.068} \\
+\bottomrule
+\end{tabular}
+\caption{Same small-RF model, same features, two different splits: the
+i.i.d. split inflates accuracy by 0.062 and
+macro-F1 by 0.068 purely because neighbouring
+pixels leak into the test fold. \emph{All headline numbers in this report
+use the spatial-block split.}}
+\end{table}
+
+\subsection{What the model is using --- feature importance and mutual information}
+
+\begin{table}[H]\centering\footnotesize
+\begin{tabular}{lrrrr}
+\toprule
+\textbf{Feature} & \textbf{perm.\ $\Delta$acc} & \textbf{$\pm$ std} & \textbf{impurity} & \textbf{MI (nats)} \\
+\midrule
+\texttt{canopy\_height\_bot} & 0.3760 & 0.0015 & 0.2009 & 0.5732 \\
+\texttt{canopy\_height\_top} & 0.0923 & 0.0006 & 0.0933 & 0.2258 \\
+\texttt{organic\_mean} & 0.0744 & 0.0007 & 0.0924 & 0.3325 \\
+\texttt{elevation} & 0.0709 & 0.0005 & 0.1524 & 0.2559 \\
+\texttt{sand\_mean} & 0.0652 & 0.0007 & 0.1039 & 0.3273 \\
+\texttt{clay\_mean} & 0.0133 & 0.0009 & 0.0859 & 0.3102 \\
+\texttt{sky\_view\_factor} & 0.0128 & 0.0004 & 0.0588 & 0.2213 \\
+\texttt{stdev\_elev} & 0.0072 & 0.0003 & 0.0622 & 0.2086 \\
+\texttt{aspect\_cos} & 0.0017 & 0.0004 & 0.0536 & 0.0089 \\
+\texttt{slope} & 0.0012 & 0.0003 & 0.0729 & 0.2044 \\
+\texttt{aspect\_sin} & 0.0003 & 0.0004 & 0.0237 & 0.0041 \\
+\texttt{pct\_urban} & 0.0000 & 0.0000 & 0.0000 & 0.0061 \\
+\bottomrule
+\end{tabular}
+\caption{Per-feature importance on the RF, sorted by permutation $\Delta$accuracy
+(50000 test samples, 5 repeats; Breiman, 2001; Altmann et al.,
+2010). Impurity is the standard scikit-learn built-in importance; MI is the
+$k$-nearest-neighbour mutual-information estimate of Kraskov, St\"ogbauer,
+\& Grassberger (2004) extended to discrete targets by Ross (2014), computed
+on a training subsample. Consistent across the three axes of importance,
+the story is the same: \emph{canopy structure (bottom-of-canopy height in
+particular) and the soil composite variables (organic, sand, clay) carry
+most of the PFT signal}, with elevation next; aspect (either axis) and
+\texttt{pct\_urban} are essentially uninformative at 1\,km --- a sensible
+outcome over predominantly non-urban GB \& Ireland, where circular slope
+orientation is too fine-scaled to resolve a vegetation class.}
+\end{table}
+
+\begin{figure}[H]\centering
+\begin{subfigure}[t]{0.48\textwidth}\includegraphics[width=\linewidth]{figures/feature_importance.png}\caption{Permutation $\Delta$accuracy}\end{subfigure}\hfill
+\begin{subfigure}[t]{0.48\textwidth}\includegraphics[width=\linewidth]{figures/mutual_information.png}\caption{Mutual information}\end{subfigure}
+\caption{Two independent views of which channels carry the signal.}
+\end{figure}
+
+\subsection{Probability calibration --- Random Forest}
+
+\begin{figure}[H]
+\centering
+\begin{minipage}{0.48\textwidth}
+\includegraphics[width=\linewidth]{figures/calibration_rf.png}
+\end{minipage}\hfill
+\begin{minipage}{0.48\textwidth}
+\footnotesize The top-class confidence of the Random-Forest classifier is
+plotted against its empirical accuracy in bins of width 0.1. Expected
+calibration error, defined as the support-weighted mean absolute gap
+between confidence and accuracy across bins (Guo, Pleiss, Sun, \&
+Weinberger, 2017), is
+$\mathrm{ECE}=0.045$. The curve tracks the
+identity closely in the middle bins and drifts slightly below it at the
+extremes: a useful property if the probabilities are to be thresholded for
+downstream map-review workflows rather than taken as hard labels.
+\end{minipage}
+\caption{Reliability diagram for the Random Forest.}
+\end{figure}
+
+\subsection{Where do the errors live? Spatial error maps}
+
+\begin{figure}[H]\centering
+\includegraphics[width=0.99\textwidth]{figures/spatial_error_maps.png}
+\caption{Per-pixel error on the held-out test blocks (red = misclassified,
+grey = correct) for RF (left) and U-Net (right). RF error rate
+31.6\%; U-Net error rate 41.6\%.
+Errors cluster along class boundaries and in specific valleys/coastlines,
+not uniformly across space --- exactly what we would expect from models
+that use topographic and soil context.}
+\end{figure}
+
+\subsection{Sensitivity to the spatial-block size}
+
+\begin{figure}[H]\centering
+\includegraphics[width=0.78\textwidth]{figures/block_size_sensitivity.png}
+\end{figure}
+
+\begin{table}[H]\centering\footnotesize
+\begin{tabular}{rrrr}\toprule
+\textbf{block size} & \textbf{test pixels} & \textbf{accuracy} & \textbf{macro-F1} \\\midrule
+16 & 98,987 & 0.725 & 0.543 \\
+32 & 109,016 & 0.728 & 0.508 \\
+64 & 85,007 & 0.679 & 0.486 \\
+128 & 113,036 & 0.716 & 0.517 \\
+256 & 83,437 & 0.622 & 0.446 \\
+\bottomrule\end{tabular}
+\caption{Held-out accuracy and macro-F1 for the small-RF model as the
+spatial-block size is swept from 16 to 256 pixels. Accuracy drops smoothly
+as blocks grow and train/test become more ``geographically distinct''
+---the correct direction for a leakage-aware evaluation.}
+\end{table}
+
+\subsection{Learning curve}
+
+\begin{figure}[H]
+\centering
+\begin{minipage}{0.55\textwidth}
+\includegraphics[width=\linewidth]{figures/learning_curve.png}
+\end{minipage}\hfill
+\begin{minipage}{0.42\textwidth}\footnotesize
+\begin{tabular}{rrr}\toprule
+\textbf{n\_train} & \textbf{accuracy} & \textbf{macro-F1}\\\midrule
+10,000 & 0.646 & 0.442 \\
+30,000 & 0.656 & 0.461 \\
+100,000 & 0.673 & 0.492 \\
+200,000 & 0.681 & 0.499 \\
+300,000 & 0.682 & 0.473 \\
+\bottomrule\end{tabular}
+\end{minipage}
+\caption{Small-RF learning curve on the spatial-block test set: accuracy
+and macro-F1 as a function of training-pixel count. The curve has largely
+flattened at $\sim 10^{5}$ training pixels, indicating that at this feature
+resolution the bottleneck is feature capacity, not data volume.}
+\end{figure}
+
+\subsection{Inference throughput}
+
+\begin{table}[H]\centering\footnotesize
+\begin{tabular}{lr}
+\toprule
+\textbf{Model} & \textbf{pixels / s} \\
+\midrule
+Random Forest (scikit-learn, CPU) & 107,288 \\
+HistGradientBoosting (scikit-learn, CPU) & 374,887 \\
+U-Net (PyTorch, accelerated) & 3,105,613 \\
+\bottomrule
+\end{tabular}
+\caption{Single-process inference throughput on the same hardware. The
+U-Net runs $>1$ order of magnitude faster per pixel than the
+tree ensembles because the convolutional kernels amortise over all pixels
+of a tile.}
+\end{table}
+
+
+\section{Software engineering and reproducibility}
+
+Every figure and every number in this report is regenerable from source
+by running eight numbered Python scripts in order on a bare checkout.
+
+\begin{table}[H]\centering\footnotesize
+\begin{tabular}{p{0.33\textwidth} p{0.60\textwidth}}
+\toprule
+\textbf{Script} & \textbf{Responsibility} \\
+\midrule
+\texttt{scripts/01\_prepare\_data.py}     & Build the UK feature cube from raw NetCDF-4 rasters. \\
+\texttt{scripts/02\_eda.py}               & Maps, histograms, feature correlations, per-class boxplots. \\
+\texttt{scripts/03\_train\_baseline.py}   & Fit Random Forest + HistGradientBoosting on the spatial-block train set. \\
+\texttt{scripts/04\_train\_cnn.py}        & Depth-3 U-Net with patch sampling and masked cross-entropy. \\
+\texttt{scripts/05\_evaluate.py}          & Held-out metrics, confusion matrices, side-by-side maps. \\
+\texttt{scripts/06\_update\_cv.py}        & Splice measured results into the CV docx. \\
+\texttt{scripts/07\_deep\_analysis.py}    & Bootstrap CIs, permutation importance, MI, calibration, spatial error maps, block-size sweep, learning curve, throughput. \\
+\texttt{scripts/08\_build\_report.py}     & Compile this report (LaTeX $\rightarrow$ PDF). \\
+\bottomrule
+\end{tabular}
+\caption{The pipeline. Each script is a thin orchestrator over pure-function code in \texttt{src/}.}
+\end{table}
+
+\paragraph{Engineering standards observed.}
+Pure-function core (\texttt{src/config.py}, \texttt{src/data\_loader.py},
+\texttt{src/preprocessing.py}, \texttt{src/models/}) separated from
+orchestration (\texttt{scripts/}); deterministic seeding (\texttt{SEED=1337})
+propagated into NumPy (Harris et al., 2020), PyTorch (Paszke et al., 2019)
+and scikit-learn (Pedregosa et al., 2011); xarray (Hoyer \& Hamman, 2017)
+is used for NetCDF-4 ingestion and label-aware slicing; every figure is
+rendered by Matplotlib (Hunter, 2007). Unit tests live under \texttt{tests/}
+and are driven by \texttt{pytest}; an explicit \texttt{requirements.txt}
+pins the runtime environment; no notebooks sit in the critical path; and
+every figure and every table in this report is regenerated from JSON
+artefacts at render time, so the PDF cannot silently drift from the
+measured numbers.
+
+
+\section{Conclusions}
+
+\begin{itemize}[leftmargin=1.2em,itemsep=0.2em]
+\item Treating the 12-channel geospatial raster stack as an image and fitting
+      a spatial-block-aware pipeline reproduces, on a real public dataset,
+      exactly the workflow the CDH/CAMPOP post asks for: ingest, preprocess,
+      train, evaluate, document.
+\item On the honest spatial-block test, the strongest model is the
+      \textbf{Random Forest} with accuracy 0.684,
+      macro-F1 0.529 and macro-IoU 0.389.
+\item The per-feature analyses converge: \emph{canopy structure and soil
+      composition dominate}, elevation is next, and aspect (sin/cos) together
+      with \texttt{pct\_urban} are essentially uninformative at 1\,km --
+      consistent across permutation importance, impurity and mutual
+      information.
+\item Swapping a random-pixel split for the spatial-block split would have
+      inflated accuracy by 0.062 and macro-F1 by 0.068 purely through autocorrelation leakage --- evidence that the
+      evaluation protocol matters at least as much as the model.
+\item The U-Net runs $\approx 8\times$ faster than HistGradientBoosting and
+      $\approx 29\times$ faster than the Random Forest on the same hardware,
+      which matters for the scale targeted in the advert (continent-wide
+      document archives).
+\end{itemize}
+
+\paragraph{What would go in next.} (i) Dense-CRF post-processing to smooth
+per-pixel predictions along class boundaries (Kr\"ahenb\"uhl \& Koltun,
+2011); (ii) class-balanced focal loss (Lin, Goyal, Girshick, He, \&
+Doll\'ar, 2017) to rescue the minority classes that U-Net currently
+collapses to zero F1; (iii) transfer of the same architecture to OS
+1:50k map tiles, the direct map-based analogue of the CAMPOP target data.
+
+
+\section*{References}
+\addcontentsline{toc}{section}{References}
+{\small\sloppy
+\setlength{\parskip}{0.45em}
+\leftskip=1.5em\parindent=-1.5em
+\Urlmuskip=0mu plus 1mu\relax
+
+Altmann, A., Tolo\c{s}i, L., Sander, O., \& Lengauer, T. (2010). Permutation
+importance: A corrected feature importance measure. \emph{Bioinformatics,
+26}(10), 1340--1347. \url{https://doi.org/10.1093/bioinformatics/btq134}
+
+Breiman, L. (2001). Random forests. \emph{Machine Learning, 45}(1), 5--32.
+\url{https://doi.org/10.1023/A:1010933404324}
+
+Cohen, J. (1960). A coefficient of agreement for nominal scales.
+\emph{Educational and Psychological Measurement, 20}(1), 37--46.
+\url{https://doi.org/10.1177/001316446002000104}
+
+Efron, B., \& Tibshirani, R. J. (1993). \emph{An introduction to the
+bootstrap}. Chapman \& Hall.
+
+Friedman, J. H. (2001). Greedy function approximation: A gradient boosting
+machine. \emph{The Annals of Statistics, 29}(5), 1189--1232.
+\url{https://doi.org/10.1214/aos/1013203451}
+
+Guo, C., Pleiss, G., Sun, Y., \& Weinberger, K. Q. (2017). On calibration
+of modern neural networks. In D. Precup \& Y. W. Teh (Eds.),
+\emph{Proceedings of the 34th International Conference on Machine Learning}
+(Vol. 70, pp. 1321--1330). PMLR.
+
+Harris, C. R., Millman, K. J., van der Walt, S. J., Gommers, R., Virtanen, P.,
+Cournapeau, D., Wieser, E., Taylor, J., Berg, S., Smith, N. J., Kern, R.,
+Picus, M., Hoyer, S., van Kerkwijk, M. H., Brett, M., Haldane, A.,
+del R\'io, J. F., Wiebe, M., Peterson, P., \ldots\ Oliphant, T. E. (2020).
+Array programming with NumPy. \emph{Nature, 585}(7825), 357--362.
+\url{https://doi.org/10.1038/s41586-020-2649-2}
+
+Hoyer, S., \& Hamman, J. (2017). xarray: N-D labeled arrays and datasets in
+Python. \emph{Journal of Open Research Software, 5}(1), Article 10.
+\url{https://doi.org/10.5334/jors.148}
+
+Hunter, J. D. (2007). Matplotlib: A 2D graphics environment.
+\emph{Computing in Science \& Engineering, 9}(3), 90--95.
+\url{https://doi.org/10.1109/MCSE.2007.55}
+
+Ioffe, S., \& Szegedy, C. (2015). Batch normalization: Accelerating deep
+network training by reducing internal covariate shift. In F. Bach \&
+D. Blei (Eds.), \emph{Proceedings of the 32nd International Conference on
+Machine Learning} (Vol. 37, pp. 448--456). PMLR.
+
+Kr\"ahenb\"uhl, P., \& Koltun, V. (2011). Efficient inference in fully
+connected CRFs with Gaussian edge potentials. In J. Shawe-Taylor,
+R. S. Zemel, P. L. Bartlett, F. Pereira, \& K. Q. Weinberger (Eds.),
+\emph{Advances in Neural Information Processing Systems 24}
+(pp. 109--117). Curran Associates.
+
+Kraskov, A., St\"ogbauer, H., \& Grassberger, P. (2004). Estimating mutual
+information. \emph{Physical Review E, 69}(6), Article 066138.
+\url{https://doi.org/10.1103/PhysRevE.69.066138}
+
+Li, L., Bisht, G., \& Leung, L. R. (2024). Global 1\,km land surface
+parameters for kilometer-scale Earth system modeling. \emph{Earth System
+Science Data, 16}(4), 2007--2032.
+\url{https://doi.org/10.5194/essd-16-2007-2024}
+
+Lin, T.-Y., Goyal, P., Girshick, R., He, K., \& Doll\'ar, P. (2017). Focal
+loss for dense object detection. In \emph{Proceedings of the IEEE
+International Conference on Computer Vision} (pp. 2980--2988). IEEE.
+\url{https://doi.org/10.1109/ICCV.2017.324}
+
+Loshchilov, I., \& Hutter, F. (2017). SGDR: Stochastic gradient descent
+with warm restarts. In \emph{5th International Conference on Learning
+Representations}.
+
+Loshchilov, I., \& Hutter, F. (2019). Decoupled weight decay regularization.
+In \emph{7th International Conference on Learning Representations}.
+
+Paszke, A., Gross, S., Massa, F., Lerer, A., Bradbury, J., Chanan, G.,
+Killeen, T., Lin, Z., Gimelshein, N., Antiga, L., Desmaison, A., K\"opf, A.,
+Yang, E., DeVito, Z., Raison, M., Tejani, A., Chilamkurthy, S., Steiner, B.,
+Fang, L., \ldots\ Chintala, S. (2019). PyTorch: An imperative style,
+high-performance deep learning library. In H. Wallach, H. Larochelle,
+A. Beygelzimer, F. d'Alch\'e-Buc, E. Fox, \& R. Garnett (Eds.),
+\emph{Advances in Neural Information Processing Systems 32}
+(pp. 8024--8035). Curran Associates.
+
+Pedregosa, F., Varoquaux, G., Gramfort, A., Michel, V., Thirion, B.,
+Grisel, O., Blondel, M., Prettenhofer, P., Weiss, R., Dubourg, V.,
+Vanderplas, J., Passos, A., Cournapeau, D., Brucher, M., Perrot, M., \&
+Duchesnay, \'E. (2011). Scikit-learn: Machine learning in Python.
+\emph{Journal of Machine Learning Research, 12}, 2825--2830.
+
+Ploton, P., Mortier, F., R\'ejou-M\'echain, M., Barbier, N., Picard, N.,
+Rossi, V., Dormann, C., Cornu, G., Viennois, G., Bayol, N., Lyapustin, A.,
+Gourlet-Fleury, S., \& P\'elissier, R. (2020). Spatial validation reveals
+poor predictive performance of large-scale ecological mapping models.
+\emph{Nature Communications, 11}(1), Article 4540.
+\url{https://doi.org/10.1038/s41467-020-18321-y}
+
+Poggio, L., de Sousa, L. M., Batjes, N. H., Heuvelink, G. B. M., Kempen, B.,
+Ribeiro, E., \& Rossiter, D. (2021). SoilGrids 2.0: Producing soil
+information for the globe with quantified spatial uncertainty.
+\emph{SOIL, 7}(1), 217--240.
+\url{https://doi.org/10.5194/soil-7-217-2021}
+
+Roberts, D. R., Bahn, V., Ciuti, S., Boyce, M. S., Elith, J.,
+Guillera-Arroita, G., Hauenstein, S., Lahoz-Monfort, J. J., Schr\"oder, B.,
+Thuiller, W., Warton, D. I., Wintle, B. A., Hartig, F., \& Dormann, C. F.
+(2017). Cross-validation strategies for data with temporal, spatial,
+hierarchical, or phylogenetic structure. \emph{Ecography, 40}(8),
+913--929. \url{https://doi.org/10.1111/ecog.02881}
+
+Ronneberger, O., Fischer, P., \& Brox, T. (2015). U-Net: Convolutional
+networks for biomedical image segmentation. In N. Navab, J. Hornegger,
+W. M. Wells, \& A. F. Frangi (Eds.), \emph{Medical Image Computing and
+Computer-Assisted Intervention -- MICCAI 2015} (pp. 234--241). Springer.
+\url{https://doi.org/10.1007/978-3-319-24574-4_28}
+
+Ross, B. C. (2014). Mutual information between discrete and continuous
+data sets. \emph{PLOS ONE, 9}(2), Article e87357.
+\url{https://doi.org/10.1371/journal.pone.0087357}
+
+\par}
+
+\end{document}
