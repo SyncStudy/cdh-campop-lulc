@@ -1,4 +1,4 @@
-"""Central configuration for the CDH/CAMPOP portfolio project.
+"""Central configuration for the map-based land-cover segmentation project.
 
 A single `Config` instance is imported by every script so that paths,
 random seeds, the study bounding-box, and model hyper-parameters stay in sync.

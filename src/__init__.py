@@ -1,1 +1,1 @@
-"""Map-based semantic segmentation of land cover — CDH/CAMPOP portfolio project."""
+"""Map-based semantic segmentation of land cover from multi-channel geospatial rasters."""

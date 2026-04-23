@@ -1,22 +1,15 @@
 # Project Specification
 
-*Semantic segmentation of plant-functional-type from multi-channel geospatial rasters as a proxy for map-based document analysis.*
+*Semantic segmentation of plant-functional-type (PFT) from multi-channel 1 km geospatial rasters over Great Britain, Ireland and the surrounding continental shelf.*
 
-## 1. Construct mapping — job advert → this project
+## 1. Problem framing
 
-The advertised post is for applied computer vision on **map-based planning documents**. Planning documents are raster images carrying spatially-registered categorical and continuous information; the task is to read them and emit structured outputs.
+Geospatial rasters are natively multi-channel images: each lat/lon pixel carries a vector of continuous and categorical values (elevation, slope, soil composition, canopy height, land-cover context, …). This project asks whether a convolutional semantic-segmentation model can learn to predict a sparse, imbalanced 17-way Plant Functional Type (PFT) label per pixel from such a stack, and whether it adds anything over classical pixel-wise baselines once spatial-autocorrelation leakage is explicitly controlled for.
 
-The construct we need to demonstrate is: *"treat a geospatial raster as a multi-channel image and produce a per-pixel structured label."* The table below shows how each feature of the real job maps onto a directly analogous feature of this proxy.
+Two design commitments shape every stage of the pipeline:
 
-| Construct from the advert                    | Realisation in this project                                                    |
-| --------------------------------------------- | ------------------------------------------------------------------------------ |
-| Map-based document (scanned planning map)     | Multi-channel raster stack over the UK at 1 km resolution                      |
-| Structured information to extract             | Plant-functional-type class per pixel (17-way categorical)                     |
-| Scale (continent-wide / national archive)     | 1680 × 1440 pixels ≈ 2.4 M cells; pipeline streams tiles for CNN inference     |
-| Need for robust ML pipeline                   | `src/` package, `scripts/` orchestration, unit tests, deterministic seeds      |
-| Model evaluation for accuracy and reliability | Spatial block cross-validation, per-class F1 and IoU, confusion matrices       |
-| Geospatial data / GIS                         | NetCDF-4 rasters via `xarray`, lat/lon slicing, georeferenced output maps      |
-| Prototype → practical workflow                | Numbered reproducible scripts; outputs materialise to `outputs/` deterministically |
+1. **Evaluation protocol before architecture.** Because neighbouring 1 km pixels are strongly autocorrelated, any i.i.d. pixel split gives optimistically biased error estimates. The headline metrics in §5 are therefore computed on held-out *spatial blocks*, and §6 quantifies the gap between spatial-block and random-pixel evaluation on the same model.
+2. **Side-by-side comparison at fixed evaluation budget.** A depth-3 U-Net (PyTorch), a Random Forest and a HistGradientBoosting classifier (scikit-learn) are all trained on the same standardised channels and scored on the same held-out blocks, so differences reflect model capacity and inductive bias, not preprocessing or split.
 
 ## 2. Mathematical formulation
 
@@ -90,10 +83,10 @@ Aspect is decomposed into `(sin, cos)` to respect the circular angular topology.
 
 ### 3.2 Dependent variable `y`
 
-`PCT_NAT_PFT_INDEX_2020` — integer code in `{0, …, 16}`, defined on the vegetated-land mask
+`PCT_NAT_PFT_INDEX_2020` — integer code in `{0, …, 16}`, defined on the vegetated-land mask. Writing $v_{ij}$, $\ell_{ij}$, $w_{ij}$ for `PCT_NATVEG`, `PCT_LAKE`, `PCT_WETLAND` at pixel $(i,j)$,
 
 $$
-M = \{(i,j) : \text{PCT\_NATVEG}_{ij} > 0 \text{ and } \text{PCT\_LAKE}_{ij} = 0 \text{ and } \text{PCT\_WETLAND}_{ij} = 0\}.
+M = \{(i,j) : v_{ij} > 0,\ \ell_{ij} = 0,\ w_{ij} = 0\}.
 $$
 
 Classes present in the UK study region (sparse set, determined at data-prep time): a subset of `{0, 1, 2, 3, 5, 7, 8, 11, 12, 13, 14, 15}` — bare soil, needleleaf conifers, broadleaf deciduous, deciduous shrubs, grasses, and crops. The full 17-way head is kept for portability but only the present-class subset contributes to loss.
